@@ -85,3 +85,127 @@ export function move(list, id, toId) {
   const to = list.findIndex((x) => x.id === toId);
   list.splice(to, 0, ...list.splice(list.findIndex((x) => x.id === id), 1));
 }
+
+// ---------- Sync merge ----------
+// The synced copy ("side"): { app, items, categories, tags, tomb: { id: deletedAt }, ou: { c, t } }.
+// Each item, category and tag has `u`, its last edit time; `ou.c` / `ou.t` are the last reorder of categories / tags.
+// Per-device things never sync: prefs (theme, view, last export) and which categories are open.
+// shortcut: device clocks decide who wins, so a badly skewed clock can lose an edit.
+
+export const APP = "groceries"; // inside the encrypted blob too: a blob from another app is refused, never merged
+export const TOMB_DAYS = 90;
+
+const str = (x, max) => (typeof x === "string" ? x.trim().slice(0, max) : "");
+const time = (x) => (Number.isFinite(x) ? x : 0);
+const color = (c) => (COLORS.includes(c) ? c : "blue");
+
+// The synced fields of each kind. Anything else on an object stays on this device.
+const pickItem = (i) => ({
+  id: i.id,
+  name: str(i.name, 200),
+  needed: i.needed === true,
+  categoryId: typeof i.categoryId === "string" ? i.categoryId : null,
+  quantity: Math.min(20, Math.max(1, Math.round(Number(i.quantity)) || 1)),
+  oneTime: i.oneTime === true,
+  important: i.important === true,
+  tagIds: [...new Set(Array.isArray(i.tagIds) ? i.tagIds.filter((t) => typeof t === "string") : [])],
+  createdAt: typeof i.createdAt === "string" ? i.createdAt : null,
+});
+const pickNamed = (x) => ({ id: x.id, name: str(x.name, 100), color: color(x.color) });
+
+// Strict: drops anything malformed or duplicated.
+const clean = (arr, pick) => {
+  const seen = new Set();
+  return (Array.isArray(arr) ? arr : [])
+    .filter((x) => x && typeof x.id === "string" && x.id && str(x.name, 200) && !seen.has(x.id) && seen.add(x.id))
+    .map((x) => ({ ...pick(x), u: time(x.u) }));
+};
+
+// Clean a side that came from the network or from this device. Throws on another app's blob.
+export function normalize(s, now = Date.now()) {
+  if (s?.app !== APP) throw new Error("not a Groceries+ list");
+  const tomb = {};
+  for (const [id, ts] of Object.entries(s.tomb ?? {})) if (Number.isFinite(ts) && ts > now - TOMB_DAYS * 864e5) tomb[id] = ts;
+  return {
+    app: APP,
+    items: clean(s.items, pickItem),
+    categories: clean(s.categories, pickNamed),
+    tags: clean(s.tags, pickNamed),
+    tomb,
+    ou: { c: time(s.ou?.c), t: time(s.ou?.t) },
+  };
+}
+
+// This device's state as a side.
+export const sideOf = (state) => normalize({ app: APP, ...state, ...state.sync });
+
+// Newest edit wins per object; a tie keeps a's (this device's). A delete beats anything not edited since.
+// The side with the newer order (ou) sets the order; objects only the other side has go on top.
+const mergeList = (a, b, tomb, aWinsOrder) => {
+  const byId = new Map();
+  for (const x of [...b, ...a]) { // a goes last, so a wins a tie
+    const cur = byId.get(x.id);
+    if (!cur || x.u >= cur.u) byId.set(x.id, x);
+  }
+  const [win, lose] = aWinsOrder ? [a, b] : [b, a];
+  const known = new Set(win.map((x) => x.id));
+  const order = [...lose.map((x) => x.id).filter((id) => !known.has(id)), ...win.map((x) => x.id)];
+  return order.map((id) => byId.get(id)).filter((x) => x.u > (tomb[x.id] ?? -1));
+};
+
+export function merge(a, b) {
+  const tomb = { ...a.tomb };
+  for (const [id, ts] of Object.entries(b.tomb)) tomb[id] = Math.max(tomb[id] ?? 0, ts);
+  return {
+    app: APP,
+    // items show sorted by name, so their array order does not matter
+    items: mergeList(a.items, b.items, tomb, true),
+    categories: mergeList(a.categories, b.categories, tomb, a.ou.c >= b.ou.c),
+    tags: mergeList(a.tags, b.tags, tomb, a.ou.t >= b.ou.t),
+    tomb,
+    ou: { c: Math.max(a.ou.c, b.ou.c), t: Math.max(a.ou.t, b.ou.t) },
+  };
+}
+
+// Cheap equality for two sides, used to skip no-op saves and uploads. Covers every synced field.
+export const sig = (s) => JSON.stringify([s.items, s.categories, s.tags, Object.entries(s.tomb).sort(), s.ou]);
+
+// What a save compares to spot edits: each object's synced fields, and the order of categories and tags.
+export function snapshot(state) {
+  const of = (list, pick) => new Map(list.map((x) => [x.id, JSON.stringify(pick(x))]));
+  return {
+    items: of(state.items, pickItem),
+    categories: of(state.categories, pickNamed),
+    tags: of(state.tags, pickNamed),
+    order: { c: state.categories.map((x) => x.id).join(), t: state.tags.map((x) => x.id).join() },
+  };
+}
+
+// Called on every save: stamps what changed since `snap` with an edit time, and tombstones what was removed.
+// So every edit path (dialogs, toggles, import, clear) is tracked without each one having to remember.
+// Returns the new snapshot.
+export function stamp(state, snap, now = Date.now()) {
+  const sync = (state.sync = { tomb: { ...(state.sync?.tomb ?? {}) }, ou: { c: time(state.sync?.ou?.c), t: time(state.sync?.ou?.t) } });
+  const next = snapshot(state);
+  for (const kind of ["items", "categories", "tags"]) {
+    for (const x of state[kind]) {
+      if (next[kind].get(x.id) !== snap[kind].get(x.id)) x.u = Math.max(now, time(x.u) + 1);
+      delete sync.tomb[x.id]; // back (an import, an undo): no longer deleted
+    }
+    for (const id of snap[kind].keys()) if (!next[kind].has(id)) sync.tomb[id] = now;
+  }
+  if (next.order.c !== snap.order.c) sync.ou.c = Math.max(now, sync.ou.c + 1);
+  if (next.order.t !== snap.order.t) sync.ou.t = Math.max(now, sync.ou.t + 1);
+  for (const [id, ts] of Object.entries(sync.tomb)) if (ts <= now - TOMB_DAYS * 864e5) delete sync.tomb[id];
+  return next;
+}
+
+// Puts a merged side into this device's state. Keeps per-device fields: prefs, and each category's open/closed.
+export function applySide(state, side) {
+  const open = new Map(state.categories.map((c) => [c.id, c.open]));
+  state.items = side.items.map((i) => ({ ...i }));
+  state.categories = side.categories.map((c) => ({ ...c, open: open.get(c.id) ?? true }));
+  state.tags = side.tags.map((t) => ({ ...t }));
+  state.sync = { tomb: { ...side.tomb }, ou: { ...side.ou } };
+  return state;
+}

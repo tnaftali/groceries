@@ -1,4 +1,5 @@
-import { move, emptyState, visibleItems, groupByCategory, validateName, findByName, toggle, parseBackup, COLORS, nextColor } from "./logic.js";
+import { move, emptyState, visibleItems, groupByCategory, validateName, findByName, toggle, parseBackup, COLORS, nextColor, snapshot, stamp, sideOf, applySide, merge, sig } from "./logic.js";
+import { sync, newCode, parseCode } from "./sync.js";
 
 const KEY = "groceries.v1";
 const NEW_CATEGORY = "__new";
@@ -16,6 +17,7 @@ const tagDialog = $("#tag-dialog");
 const tagForm = $("#tag-form");
 
 let state = load();
+let snap = snapshot(state); // what the last save looked like: the next save stamps whatever changed since (see stamp in logic.js)
 let query = "";
 let tagFilter = null; // tag id; not saved, the app opens unfiltered
 let editingItemId = null;
@@ -47,6 +49,12 @@ function load() {
 }
 
 function save() {
+  snap = stamp(state, snap);
+  persist();
+  queue();
+}
+
+function persist() {
   try {
     localStorage.setItem(KEY, JSON.stringify(state));
     applyScheme(); // global from index.html; picks up theme changes from Settings, import, or clear
@@ -576,13 +584,18 @@ for (const b of document.querySelectorAll("[data-theme]")) {
   });
 }
 
-$("#settings-btn").addEventListener("click", async () => {
+function renderSettings() {
   renderTheme();
+  renderSync();
   $("#s-items").textContent = `${state.items.filter((i) => i.needed).length} pending · ${state.items.length} total`;
   $("#s-categories").textContent = String(state.categories.length);
   $("#s-tags").textContent = String(state.tags.length);
   renderTagList();
   $("#s-export").textContent = state.prefs.lastExport ? new Date(state.prefs.lastExport).toLocaleString() : "Never";
+}
+
+$("#settings-btn").addEventListener("click", async () => {
+  renderSettings();
   $("#s-storage").textContent = "…";
   settingsDialog.showModal();
   const persisted = await navigator.storage?.persisted?.().catch(() => undefined);
@@ -608,7 +621,7 @@ $("#import-file").addEventListener("change", async (e) => {
   if (!file) return;
   try {
     const next = parseBackup(await file.text());
-    if (!confirm(`Replace your ${state.items.length} items with ${next.items.length} from the backup?`)) return;
+    if (!confirm(`Replace your ${state.items.length} items with ${next.items.length} from the backup${code ? ", on every synced device" : ""}?`)) return;
     settingsDialog.close();
     update(() => (state = next));
     toast("Backup imported");
@@ -618,11 +631,143 @@ $("#import-file").addEventListener("change", async (e) => {
 });
 
 $("#clear-btn").addEventListener("click", () => {
-  if (!confirm("Delete every item, category and tag? Export a backup first if unsure.")) return;
+  if (!confirm(`Delete every item, category and tag${code ? ", on every synced device" : ""}? Export a backup first if unsure.`)) return;
   settingsDialog.close();
   update(() => (state = emptyState()));
   toast("All data cleared");
 });
+
+// ---------- Sync ----------
+// On when a sync code is stored. The list merges with the encrypted copy on the server; see sync.js.
+// Per device: the code, the last sync time. Data stays on each device; turning off does not delete the synced copy.
+
+const SYNC = `${KEY}.sync`;
+const LASTSYNC = `${KEY}.lastsync`;
+let code = null, timer = 0, running = false, lastSync = 0;
+try {
+  code = localStorage.getItem(SYNC);
+  lastSync = Number(localStorage.getItem(LASTSYNC)) || 0;
+} catch {}
+
+// Something is being edited: apply other devices' changes a moment later.
+const busy = () => itemDialog.open || categoryDialog.open || tagDialog.open || !!press;
+
+const when = (ms) => new Date(ms).toLocaleString([], new Date(ms).toDateString() === new Date().toDateString() ? { hour: "2-digit", minute: "2-digit" } : { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+let status = { s: "off", detail: "" };
+function setStatus(s, detail = "") {
+  if (s === "ok") {
+    lastSync = Date.now();
+    try { localStorage.setItem(LASTSYNC, String(lastSync)); } catch {}
+  }
+  status = { s, detail };
+  renderSync();
+}
+
+function renderSync() {
+  $("#s-sync").classList.toggle("on", !!code);
+  const { s, detail } = status;
+  const last = lastSync ? `Last synced ${when(lastSync)}` : "Not synced yet";
+  $("#sync-status").textContent = { syncing: "Syncing…", error: `Sync failed: ${detail}. It retries on the next change.`, offline: "Offline. It syncs when you are back online." }[s] ?? last;
+  $("#sync-code").textContent = code ?? "";
+}
+
+function queue(ms = 3000) {
+  if (!code) return;
+  clearTimeout(timer);
+  timer = setTimeout(runSync, ms);
+}
+
+async function runSync() {
+  if (!code || running) return;
+  if (!navigator.onLine) return setStatus("offline");
+  if (busy()) return queue(1500);
+  running = true;
+  setStatus("syncing");
+  const start = sig(sideOf(state));
+  try {
+    const out = await sync(code, sideOf(state));
+    if (busy()) {
+      setStatus("ok");
+      return queue(1500);
+    }
+    const m = merge(sideOf(state), out); // folds in edits made while the request ran
+    if (sig(m) !== sig(sideOf(state))) {
+      applySide(state, m);
+      snap = snapshot(state); // not an edit of this device: nothing to stamp
+      persist();
+      animate(render);
+      if (settingsDialog.open) renderSettings();
+    }
+    setStatus("ok");
+  } catch (e) {
+    console.error("sync failed", e);
+    setStatus("error", e?.message ?? String(e));
+  } finally {
+    running = false;
+    if (code && sig(sideOf(state)) !== start) queue(500);
+  }
+}
+
+function setCode(c) {
+  code = c;
+  try {
+    c ? localStorage.setItem(SYNC, c) : localStorage.removeItem(SYNC);
+  } catch {}
+  $("#sync-code").hidden = true;
+  $("#sync-show").setAttribute("aria-expanded", "false");
+  $("#sync-show").textContent = "Show sync code";
+  if (c) runSync();
+  else setStatus("off");
+}
+
+const copy = (text, btn) =>
+  Promise.resolve(navigator.clipboard?.writeText(text)).then(
+    () => {
+      const o = btn.textContent;
+      btn.textContent = "Copied ✓";
+      setTimeout(() => (btn.textContent = o), 1500);
+    },
+    () => toast("Couldn't copy. Use Show sync code instead."),
+  );
+const link = () => `${location.origin}${location.pathname}#sync=${code}`;
+
+$("#sync-on").addEventListener("click", () => setCode(newCode()));
+$("#sync-join-btn").addEventListener("click", () => {
+  const input = $("#sync-join");
+  const c = parseCode(input.value);
+  if (!c) {
+    input.setCustomValidity("Not a sync code");
+    return input.reportValidity();
+  }
+  if (!confirm("Join this synced list? Your items here merge into it.")) return;
+  input.value = "";
+  setCode(c);
+});
+$("#sync-join").addEventListener("input", (e) => e.target.setCustomValidity(""));
+$("#sync-copy").addEventListener("click", (e) => copy(link(), e.currentTarget));
+$("#sync-show").addEventListener("click", (e) => {
+  const codeEl = $("#sync-code");
+  codeEl.hidden = !codeEl.hidden;
+  e.currentTarget.setAttribute("aria-expanded", String(!codeEl.hidden));
+  e.currentTarget.textContent = codeEl.hidden ? "Show sync code" : "Hide sync code";
+});
+$("#sync-now").addEventListener("click", () => runSync());
+$("#sync-off").addEventListener("click", () => {
+  if (confirm("Turn off sync on this device? Your list here stays. The synced copy stays for your other devices.")) setCode(null);
+});
+
+// A #sync=<code> link joins this device. Confirm first: a link from someone else would merge your list into theirs.
+const joinHash = location.hash.match(/^#sync=([A-Za-z0-9_-]{22})$/);
+if (joinHash) {
+  history.replaceState(null, "", location.pathname + location.search); // the code is a secret: keep it out of the URL bar
+  if (joinHash[1] !== code) setTimeout(() => { if (confirm("Join the synced list from this link? Your items here merge into it.")) setCode(joinHash[1]); }, 0);
+}
+
+addEventListener("online", () => queue(500));
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") queue(300); });
+setInterval(() => { if (document.visibilityState === "visible") queue(0); }, 60000); // pick up other devices' changes while open
+renderSync();
+if (code) runSync();
 
 // ---------- Dialog chrome ----------
 

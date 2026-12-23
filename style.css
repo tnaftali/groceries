@@ -248,6 +248,13 @@ button.tag[aria-pressed="true"] { background: var(--c); border-color: var(--c); 
 .dialog footer .spacer { flex: 1; }
 .dialog footer [hidden] { display: none; }
 
+.hint { margin: 0; color: var(--muted-foreground); font-size: .875rem; }
+.sync .stack { gap: .6rem; }
+.sync:not(.on) .sync-on, .sync.on .sync-off { display: none; }
+.sync .join { display: flex; gap: .5rem; }
+.sync .join .input { flex: 1; min-width: 0; font-size: 16px; }
+.sync .code-row { display: grid; gap: .4rem; }
+.sync code { user-select: all; word-break: break-all; font-size: .95rem; padding: .5rem .6rem; border-radius: var(--radius, .5rem); background: var(--muted); text-align: center; }
 .facts { display: grid; grid-template-columns: auto 1fr; gap: .4rem 1rem; margin: 0; font-size: .9rem; }
 .facts dt { color: var(--muted-foreground); }
 .facts dd { margin: 0; text-align: right; }

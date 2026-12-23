@@ -31,7 +31,8 @@ Keep one list of everything you buy. Each item is a toggle: on when you need it,
 - **Tags.** Mark items with colored tags, such as the store you buy them at. Tap a tag to show only its items. Reorder tags in Settings.
 - **Quantities, important items and one-time items.** A red dot marks important items. Sparkles mark one-time items, which disappear once you tap them off.
 - **Works offline.** A service worker caches the whole app.
-- **Private by design.** No account, no server, no tracking. Your list stays in your browser.
+- **Private by design.** No account, no tracking. Your list stays in your browser.
+- **Optional sync.** Turn it on in Settings to keep the list the same on your other devices. It is end-to-end encrypted with a secret sync code: the server only stores bytes it cannot read. Each item, category and tag keeps its newest edit; the theme and open/closed categories stay per device.
 - **Export and import.** Back up your list as JSON, or move it to another device.
 - **Light and dark themes.** Plain white, or soft near-black, with a blue accent. Follows your system, or pick in Settings.
 

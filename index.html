@@ -169,7 +169,7 @@
     <div>
       <header>
         <h2 id="settings-title">Settings</h2>
-        <p>Your list lives only in this browser. Export a backup now and then.</p>
+        <p>Your list is saved in this browser. Export a backup now and then.</p>
       </header>
       <section class="stack">
         <dl class="facts">
@@ -185,6 +185,27 @@
             <button type="button" data-theme="system">Auto</button>
             <button type="button" data-theme="light">Light</button>
             <button type="button" data-theme="dark">Dark</button>
+          </div>
+        </div>
+        <div class="field sync" id="s-sync">
+          <span class="label">Sync</span>
+          <div class="sync-off stack">
+            <p class="hint">Keep this list the same on your other devices. End-to-end encrypted, no account.</p>
+            <button class="btn" type="button" id="sync-on">Turn on sync</button>
+            <div class="join">
+              <input class="input" id="sync-join" placeholder="Paste a sync code or link" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Sync code or link">
+              <button class="btn" data-variant="outline" type="button" id="sync-join-btn">Join</button>
+            </div>
+          </div>
+          <div class="sync-on stack">
+            <p class="hint" id="sync-status"></p>
+            <button class="btn" type="button" id="sync-copy">Copy link for another device</button>
+            <div class="code-row">
+              <button class="btn" data-variant="outline" type="button" id="sync-show" aria-expanded="false">Show sync code</button>
+              <code id="sync-code" hidden></code>
+            </div>
+            <button class="btn" data-variant="outline" type="button" id="sync-now">Sync now</button>
+            <button class="btn" data-variant="ghost" type="button" id="sync-off">Turn off on this device</button>
           </div>
         </div>
         <div class="field">
