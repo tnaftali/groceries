@@ -1,6 +1,6 @@
 // Offline cache, stale-while-revalidate: answer from cache, refresh it in the background.
 // A deploy shows up on the second launch. Bump VERSION to drop the old cache outright.
-const VERSION = "v13";
+const VERSION = "v14";
 const SHELL = [
   "./",
   "index.html",
@@ -10,7 +10,9 @@ const SHELL = [
   "manifest.webmanifest",
   "icon.svg",
   "icon-180.png",
+  "icon-192.png",
   "icon-512.png",
+  "icon-maskable-512.png",
   "https://cdn.jsdelivr.net/npm/basecoat-css@1.0.2/dist/basecoat.cdn.min.css",
 ];
 
