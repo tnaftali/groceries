@@ -459,14 +459,14 @@ itemForm.addEventListener("submit", (e) => {
     if (isNew) s.items.push({ id: uid(), needed: true, createdAt: new Date().toISOString(), ...fields });
     else Object.assign(s.items.find((i) => i.id === editingItemId), fields);
   });
-  itemDialog.close();
+  closeDialog(itemDialog);
   if (isNew) clearSearch();
 });
 
 $("#item-delete").addEventListener("click", () => {
   const item = state.items.find((i) => i.id === editingItemId);
   if (!item || !confirm(`Delete “${item.name}”?`)) return;
-  itemDialog.close();
+  closeDialog(itemDialog);
   update((s) => (s.items = s.items.filter((i) => i.id !== item.id)));
 });
 
@@ -488,14 +488,14 @@ categoryForm.addEventListener("submit", (e) => {
     $("#category-error").textContent = error;
     return;
   }
-  categoryDialog.close();
+  closeDialog(categoryDialog);
   update((s) => Object.assign(s.categories.find((c) => c.id === editingCategoryId), { name: name.trim() }));
 });
 
 $("#category-delete").addEventListener("click", () => {
   const category = state.categories.find((c) => c.id === editingCategoryId);
   if (!category || !confirm(`Delete “${category.name}”? Its items become uncategorized.`)) return;
-  categoryDialog.close();
+  closeDialog(categoryDialog);
   update((s) => {
     s.categories = s.categories.filter((c) => c.id !== category.id);
     for (const i of s.items) if (i.categoryId === category.id) i.categoryId = null;
@@ -505,6 +505,7 @@ $("#category-delete").addEventListener("click", () => {
 // ---------- Tag dialog (opened from Settings) ----------
 
 function renderTagList() {
+  $("#stt-tags").textContent = String(state.tags.length || "");
   const list = $("#s-tag-list");
   if (!state.tags.length) return list.replaceChildren(h("li", { class: "none" }, "No tags yet. Add one from an item."));
   // Same order as the filter bar; the arrows reorder both.
@@ -552,7 +553,7 @@ tagForm.addEventListener("submit", (e) => {
     $("#tag-error").textContent = error;
     return;
   }
-  tagDialog.close();
+  closeDialog(tagDialog);
   update((s) => Object.assign(s.tags.find((t) => t.id === editingTagId), { name: f.name.value.trim(), color: f.color.value }));
   renderTagList();
 });
@@ -562,7 +563,7 @@ $("#tag-delete").addEventListener("click", () => {
   if (!tag) return;
   const used = state.items.filter((i) => i.tagIds.includes(tag.id)).length;
   if (!confirm(`Delete “${tag.name}”?${used ? ` It's removed from ${used} item${used === 1 ? "" : "s"}.` : ""}`)) return;
-  tagDialog.close();
+  closeDialog(tagDialog);
   update((s) => {
     s.tags = s.tags.filter((t) => t.id !== tag.id);
     for (const i of s.items) i.tagIds = i.tagIds.filter((id) => id !== tag.id);
@@ -580,26 +581,48 @@ for (const b of document.querySelectorAll("[data-theme]")) {
   b.addEventListener("click", () => {
     state.prefs.theme = b.dataset.theme;
     save();
-    renderTheme();
+    renderSettings();
   });
 }
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const shortDate = (iso) => new Date(iso).toLocaleDateString([], { month: "short", day: "numeric" });
+let storageNote = "";
 
 function renderSettings() {
   renderTheme();
   renderSync();
-  $("#s-items").textContent = `${state.items.filter((i) => i.needed).length} pending · ${state.items.length} total`;
-  $("#s-categories").textContent = String(state.categories.length);
-  $("#s-tags").textContent = String(state.tags.length);
   renderTagList();
-  $("#s-export").textContent = state.prefs.lastExport ? new Date(state.prefs.lastExport).toLocaleString() : "Never";
+  $("#stt-look").textContent = { system: "Auto", light: "Light", dark: "Dark" }[state.prefs.theme] ?? "Auto";
+  const pending = state.items.filter((i) => i.needed).length;
+  $("#s-summary").textContent = `${plural(state.items.length, "item")} (${pending} pending), ${plural(state.categories.length, "category").replace("categorys", "categories")}, ${plural(state.tags.length, "tag")}.`;
+  $("#s-backup-line").textContent = `Last backup: ${state.prefs.lastExport ? new Date(state.prefs.lastExport).toLocaleString() : "never"}.${storageNote}`;
+  $("#stt-data").textContent = state.prefs.lastExport ? shortDate(state.prefs.lastExport) : "Never";
+}
+
+// One section open at a time, like the tasks app. The last one used opens next time.
+const SETOPEN = `${KEY}.setopen`;
+function openSection(k) {
+  for (const sec of settingsDialog.querySelectorAll(".ss")) {
+    const open = sec.dataset.s === k;
+    sec.classList.toggle("open", open);
+    sec.querySelector(".sh").setAttribute("aria-expanded", String(open));
+  }
+  try { localStorage.setItem(SETOPEN, k ?? ""); } catch {}
+}
+for (const sec of settingsDialog.querySelectorAll(".ss")) {
+  sec.querySelector(".sh").addEventListener("click", () => openSection(sec.classList.contains("open") ? null : sec.dataset.s));
 }
 
 $("#settings-btn").addEventListener("click", async () => {
   renderSettings();
-  $("#s-storage").textContent = "…";
+  let last = "";
+  try { last = localStorage.getItem(SETOPEN) ?? ""; } catch {}
+  openSection(!code && !last ? "sync" : last || null);
   settingsDialog.showModal();
   const persisted = await navigator.storage?.persisted?.().catch(() => undefined);
-  $("#s-storage").textContent = persisted === undefined ? "Unknown (needs HTTPS)" : persisted ? "Persistent" : "Best effort";
+  storageNote = persisted === false ? " The browser may clear this data when space is low: keep a backup." : "";
+  renderSettings();
 });
 
 $("#export-btn").addEventListener("click", () => {
@@ -609,7 +632,7 @@ $("#export-btn").addEventListener("click", () => {
   const url = URL.createObjectURL(blob);
   h("a", { href: url, download: `groceries-${state.prefs.lastExport.slice(0, 10)}.json` }).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  $("#s-export").textContent = new Date(state.prefs.lastExport).toLocaleString();
+  renderSettings();
   toast("Backup exported");
 });
 
@@ -622,7 +645,7 @@ $("#import-file").addEventListener("change", async (e) => {
   try {
     const next = parseBackup(await file.text());
     if (!confirm(`Replace your ${state.items.length} items with ${next.items.length} from the backup${code ? ", on every synced device" : ""}?`)) return;
-    settingsDialog.close();
+    closeDialog(settingsDialog);
     update(() => (state = next));
     toast("Backup imported");
   } catch (err) {
@@ -632,7 +655,7 @@ $("#import-file").addEventListener("change", async (e) => {
 
 $("#clear-btn").addEventListener("click", () => {
   if (!confirm(`Delete every item, category and tag${code ? ", on every synced device" : ""}? Export a backup first if unsure.`)) return;
-  settingsDialog.close();
+  closeDialog(settingsDialog);
   update(() => (state = emptyState()));
   toast("All data cleared");
 });
@@ -666,9 +689,14 @@ function setStatus(s, detail = "") {
 function renderSync() {
   $("#s-sync").classList.toggle("on", !!code);
   const { s, detail } = status;
-  const last = lastSync ? `Last synced ${when(lastSync)}` : "Not synced yet";
-  $("#sync-status").textContent = { syncing: "Syncing…", error: `Sync failed: ${detail}. It retries on the next change.`, offline: "Offline. It syncs when you are back online." }[s] ?? last;
-  $("#sync-code").textContent = code ?? "";
+  const last = lastSync ? `Last synced ${when(lastSync)}.` : "Not synced yet.";
+  const st = $("#sync-status");
+  st.textContent = { syncing: "Syncing…", error: `Sync failed: ${detail}. It retries on the next change.`, offline: "Offline. It syncs when you are back online." }[s] ?? last;
+  st.classList.toggle("bad", s === "error");
+  const badge = $("#stt-sync");
+  badge.textContent = !code ? "Off" : s === "error" ? "Failed" : s === "offline" ? "Offline" : "On";
+  badge.className = `stt ${!code ? "" : s === "error" ? "bad" : "on"}`;
+  $("#sync-code").value = code ?? "";
 }
 
 function queue(ms = 3000) {
@@ -713,9 +741,7 @@ function setCode(c) {
   try {
     c ? localStorage.setItem(SYNC, c) : localStorage.removeItem(SYNC);
   } catch {}
-  $("#sync-code").hidden = true;
-  $("#sync-show").setAttribute("aria-expanded", "false");
-  $("#sync-show").textContent = "Show sync code";
+  $("#s-sync details.code").open = false;
   if (c) runSync();
   else setStatus("off");
 }
@@ -727,7 +753,7 @@ const copy = (text, btn) =>
       btn.textContent = "Copied ✓";
       setTimeout(() => (btn.textContent = o), 1500);
     },
-    () => toast("Couldn't copy. Use Show sync code instead."),
+    () => toast("Couldn't copy. Open Show sync code and copy it from there."),
   );
 const link = () => `${location.origin}${location.pathname}#sync=${code}`;
 
@@ -745,12 +771,8 @@ $("#sync-join-btn").addEventListener("click", () => {
 });
 $("#sync-join").addEventListener("input", (e) => e.target.setCustomValidity(""));
 $("#sync-copy").addEventListener("click", (e) => copy(link(), e.currentTarget));
-$("#sync-show").addEventListener("click", (e) => {
-  const codeEl = $("#sync-code");
-  codeEl.hidden = !codeEl.hidden;
-  e.currentTarget.setAttribute("aria-expanded", String(!codeEl.hidden));
-  e.currentTarget.textContent = codeEl.hidden ? "Show sync code" : "Hide sync code";
-});
+$("#sync-copy-code").addEventListener("click", (e) => copy(code, e.currentTarget));
+$("#sync-code").addEventListener("focus", (e) => e.target.select());
 $("#sync-now").addEventListener("click", () => runSync());
 $("#sync-off").addEventListener("click", () => {
   if (confirm("Turn off sync on this device? Your list here stays. The synced copy stays for your other devices.")) setCode(null);
@@ -771,13 +793,32 @@ if (code) runSync();
 
 // ---------- Dialog chrome ----------
 
+// Every way out of a sheet (Done, ✕, Cancel, Esc, a tap outside) plays the closing animation, then closes.
+function closeDialog(d) {
+  if (!d.open || d.classList.contains("closing")) return;
+  if (reduceMotion.matches) return d.close();
+  d.classList.add("closing");
+  setTimeout(() => {
+    d.classList.remove("closing");
+    d.close();
+  }, 200); // matches sheetOut in style.css
+}
+for (const dialog of document.querySelectorAll("dialog")) {
+  dialog.addEventListener("cancel", (e) => {
+    e.preventDefault();
+    closeDialog(dialog);
+  });
+}
+
 for (const dialog of document.querySelectorAll("dialog")) {
   dialog.addEventListener("click", (e) => {
-    if (e.target === dialog || e.target.closest("[data-close]")) dialog.close();
+    if (e.target === dialog || e.target.closest("[data-close]")) closeDialog(dialog);
   });
 }
 
 // ---------- Start ----------
+
+document.addEventListener("gesturestart", (e) => e.preventDefault()); // iOS ignores user-scalable=no, so block pinch here
 
 navigator.storage?.persist?.().catch(() => {});
 navigator.serviceWorker?.register("sw.js").catch(() => {}); // offline cache; needs HTTPS or localhost
