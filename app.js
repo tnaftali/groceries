@@ -129,7 +129,16 @@ function render() {
 
   if (!state.tags.some((t) => t.id === tagFilter)) tagFilter = null;
   tagbar.hidden = !state.tags.length;
-  tagbar.replaceChildren(...state.tags.map((t) => tagChip(t, "button", { type: "button", "data-tag-filter": t.id, "aria-pressed": String(t.id === tagFilter) })));
+  // Each store button carries a count (shown in the desktop sidebar only): items it has in the current view.
+  const inView = state.prefs.showAll ? state.items : state.items.filter((i) => i.needed);
+  tagbar.replaceChildren(
+    ...state.tags.map((t) =>
+      h("button", { class: "tag", style: `--c: var(--ctp-${t.color})`, type: "button", "data-tag-filter": t.id, "aria-pressed": String(t.id === tagFilter) },
+        h("span", { class: "label" }, t.name),
+        h("span", { class: "n", "aria-hidden": "true" }, String(inView.filter((i) => i.tagIds.includes(t.id)).length)),
+      ),
+    ),
+  );
 
   const searching = query.trim() !== "";
   const groups = groupByCategory(visibleItems(state, query, tagFilter), state.categories);
@@ -239,8 +248,13 @@ list.addEventListener("pointermove", (e) => {
   if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) cancelPress();
 });
 for (const type of ["pointerup", "pointercancel"]) list.addEventListener(type, cancelPress);
+// Touch: no callout on a long-press. Mouse: right-click edits, the desktop take on long-press.
+const finePointer = matchMedia("(hover: hover) and (pointer: fine)");
 list.addEventListener("contextmenu", (e) => {
-  if (e.target.closest("[data-item]")) e.preventDefault();
+  const tile = e.target.closest("[data-item]");
+  if (!tile) return;
+  e.preventDefault();
+  if (finePointer.matches) openItemDialog(state.items.find((i) => i.id === tile.dataset.item));
 });
 
 list.addEventListener("click", (e) => {
@@ -819,6 +833,33 @@ for (const dialog of document.querySelectorAll("dialog")) {
 // ---------- Start ----------
 
 document.addEventListener("gesturestart", (e) => e.preventDefault()); // iOS ignores user-scalable=no, so block pinch here
+
+// Keyboard (desktop): / or ⌘K search, N new item, E edit mode, Esc leaves the search.
+document.addEventListener("keydown", (e) => {
+  if (document.querySelector("dialog[open]")) return;
+  const typing = e.target.matches?.("input, textarea, select, [contenteditable]");
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    search.focus();
+    search.select();
+    return;
+  }
+  if (e.key === "Escape" && e.target === search) {
+    clearSearch();
+    search.blur();
+    return;
+  }
+  if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "/") {
+    e.preventDefault();
+    search.focus();
+  } else if (e.key.toLowerCase() === "n") {
+    e.preventDefault();
+    openItemDialog(null, search.value.trim());
+  } else if (e.key.toLowerCase() === "e") {
+    $("#edit-btn").click();
+  }
+});
 
 navigator.storage?.persist?.().catch(() => {});
 navigator.serviceWorker?.register("sw.js").catch(() => {}); // offline cache; needs HTTPS or localhost
